@@ -2,11 +2,11 @@ package slim_bindings
 
 /*
 #cgo CFLAGS: -I${SRCDIR}
-#cgo linux,amd64 LDFLAGS: -L${SRCDIR} -L${SRCDIR}/../../../../../../.cgo-cache/slim-bindings/v3.5.0 -lslim_bindings_x86_64_linux_gnu -lm
-#cgo linux,arm64 LDFLAGS: -L${SRCDIR} -L${SRCDIR}/../../../../../../.cgo-cache/slim-bindings/v3.5.0 -lslim_bindings_aarch64_linux_gnu -lm
-#cgo darwin,amd64 LDFLAGS: -L${SRCDIR} -L${SRCDIR}/../../../../../../.cgo-cache/slim-bindings/v3.5.0 -lslim_bindings_x86_64_darwin -Wl,-undefined,dynamic_lookup
-#cgo darwin,arm64 LDFLAGS: -L${SRCDIR} -L${SRCDIR}/../../../../../../.cgo-cache/slim-bindings/v3.5.0 -lslim_bindings_aarch64_darwin -Wl,-undefined,dynamic_lookup
-#cgo windows,amd64 LDFLAGS: -L${SRCDIR} -L${SRCDIR}/../../../../../../.cgo-cache/slim-bindings/v3.5.0 -lslim_bindings_x86_64_windows_gnu -lws2_32 -lbcrypt -ladvapi32 -luserenv -lntdll -lgcc_eh -lgcc -lkernel32 -lole32
+#cgo linux,amd64 LDFLAGS: -L${SRCDIR} -L${SRCDIR}/../../../../../../.cgo-cache/slim-bindings/v3.6.0 -lslim_bindings_x86_64_linux_gnu -lm
+#cgo linux,arm64 LDFLAGS: -L${SRCDIR} -L${SRCDIR}/../../../../../../.cgo-cache/slim-bindings/v3.6.0 -lslim_bindings_aarch64_linux_gnu -lm
+#cgo darwin,amd64 LDFLAGS: -L${SRCDIR} -L${SRCDIR}/../../../../../../.cgo-cache/slim-bindings/v3.6.0 -lslim_bindings_x86_64_darwin -Wl,-undefined,dynamic_lookup
+#cgo darwin,arm64 LDFLAGS: -L${SRCDIR} -L${SRCDIR}/../../../../../../.cgo-cache/slim-bindings/v3.6.0 -lslim_bindings_aarch64_darwin -Wl,-undefined,dynamic_lookup
+#cgo windows,amd64 LDFLAGS: -L${SRCDIR} -L${SRCDIR}/../../../../../../.cgo-cache/slim-bindings/v3.6.0 -lslim_bindings_x86_64_windows_gnu -lws2_32 -lbcrypt -ladvapi32 -luserenv -lntdll -lgcc_eh -lgcc -lkernel32 -lole32 -lsynchronization
 #include <slim_bindings.h>
 */
 import "C"
@@ -8610,9 +8610,11 @@ func (_ FfiDestroyerServiceConfig) Destroy(value ServiceConfig) {
 type SessionConfig struct {
 	// Session type (PointToPoint or Group)
 	SessionType SessionType
-	// Maximum number of retries for message transmission (None = use default)
+	// Maximum number of retries for message transmission. If this or `interval`
+	// is None, messages are sent fire-and-forget (no acks, no retransmission).
 	MaxRetries *uint32
-	// Interval between retries in milliseconds (None = use default)
+	// Interval between retries in milliseconds. If this or `max_retries` is
+	// None, messages are sent fire-and-forget (no acks, no retransmission).
 	Interval *time.Duration
 	// Custom metadata key-value pairs for the session
 	Metadata map[string]string
@@ -10498,6 +10500,7 @@ var ErrSlimErrorRpcError = fmt.Errorf("SlimErrorRpcError")
 var ErrSlimErrorTimeout = fmt.Errorf("SlimErrorTimeout")
 var ErrSlimErrorInvalidArgument = fmt.Errorf("SlimErrorInvalidArgument")
 var ErrSlimErrorInternalError = fmt.Errorf("SlimErrorInternalError")
+var ErrSlimErrorDecryptionFailed = fmt.Errorf("SlimErrorDecryptionFailed")
 
 // Variant structs
 type SlimErrorServiceError struct {
@@ -10770,6 +10773,42 @@ func (self SlimErrorInternalError) Is(target error) bool {
 	return target == ErrSlimErrorInternalError
 }
 
+// A message could not be decrypted or authenticated and was dropped.
+// The session is still open: keep receiving. Match on this variant, not on the
+// text, which differs between the bindings. Kept last so the indices of the
+// other variants do not move.
+type SlimErrorDecryptionFailed struct {
+	Message string
+}
+
+// A message could not be decrypted or authenticated and was dropped.
+// The session is still open: keep receiving. Match on this variant, not on the
+// text, which differs between the bindings. Kept last so the indices of the
+// other variants do not move.
+func NewSlimErrorDecryptionFailed(
+	message string,
+) *SlimError {
+	return &SlimError{err: &SlimErrorDecryptionFailed{
+		Message: message}}
+}
+
+func (e SlimErrorDecryptionFailed) destroy() {
+	FfiDestroyerString{}.Destroy(e.Message)
+}
+
+func (err SlimErrorDecryptionFailed) Error() string {
+	return fmt.Sprint("DecryptionFailed",
+		": ",
+
+		"Message=",
+		err.Message,
+	)
+}
+
+func (self SlimErrorDecryptionFailed) Is(target error) bool {
+	return target == ErrSlimErrorDecryptionFailed
+}
+
 type FfiConverterSlimError struct{}
 
 var FfiConverterSlimErrorINSTANCE = FfiConverterSlimError{}
@@ -10828,6 +10867,10 @@ func (c FfiConverterSlimError) Read(reader io.Reader) *SlimError {
 		return &SlimError{&SlimErrorInternalError{
 			Message: FfiConverterStringINSTANCE.Read(reader),
 		}}
+	case 11:
+		return &SlimError{&SlimErrorDecryptionFailed{
+			Message: FfiConverterStringINSTANCE.Read(reader),
+		}}
 	default:
 		panic(fmt.Sprintf("Unknown error code %d in FfiConverterSlimError.Read()", errorID))
 	}
@@ -10864,6 +10907,9 @@ func (c FfiConverterSlimError) Write(writer io.Writer, value *SlimError) {
 	case *SlimErrorInternalError:
 		writeInt32(writer, 10)
 		FfiConverterStringINSTANCE.Write(writer, variantValue.Message)
+	case *SlimErrorDecryptionFailed:
+		writeInt32(writer, 11)
+		FfiConverterStringINSTANCE.Write(writer, variantValue.Message)
 	default:
 		_ = variantValue
 		panic(fmt.Sprintf("invalid error value `%v` in FfiConverterSlimError.Write", value))
@@ -10893,6 +10939,8 @@ func (_ FfiDestroyerSlimError) Destroy(value *SlimError) {
 	case SlimErrorInvalidArgument:
 		variantValue.destroy()
 	case SlimErrorInternalError:
+		variantValue.destroy()
+	case SlimErrorDecryptionFailed:
 		variantValue.destroy()
 	default:
 		_ = variantValue
